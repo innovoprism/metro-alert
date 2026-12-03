@@ -1,0 +1,41 @@
+name: Update transit data (RTA GTFS)
+# Downloads the newest community-republished RTA GTFS feed, rebuilds the app's transit data
+# and uploads it as an artifact for review. Nothing is committed automatically.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: GTFS zip URL
+        default: https://gitlab.com/Lach-anonym/dubai-gtfs/-/jobs/artifacts/main/raw/gtfs.zip?job=download-republish-gtfs
+  schedule:
+    - cron: '17 3 1 * *'   # 1st of every month
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download feed
+        run: |
+          URL="${{ github.event.inputs.url }}"
+          [ -z "$URL" ] && URL='https://gitlab.com/Lach-anonym/dubai-gtfs/-/jobs/artifacts/main/raw/gtfs.zip?job=download-republish-gtfs'
+          curl -fsSL -o gtfs.zip "$URL"
+          ls -la gtfs.zip
+          mkdir gtfs && cd gtfs && unzip -q ../gtfs.zip && ls -la
+          for f in feed_info.txt calendar.txt; do [ -f $f ] && { echo "== $f"; head -5 $f; }; done
+          echo "== routes by type"; python3 -c "import csv,collections;print(collections.Counter(r['route_type'] for r in csv.DictReader(open('routes.txt',encoding='utf-8-sig'))))"
+          echo "== metro stations (route_type 1 stops)"; grep -i "metro\|station" stops.txt | head -5
+      - name: Build app data
+        run: |
+          python3 scripts/build-transit.py gtfs www/data/transit.json
+          python3 scripts/build-bus-departures.py gtfs server/data/bus_departures.sql
+          python3 -c "import json;d=json.load(open('www/data/transit.json'));print('stations',len(d['stations']),'metro',[m['name'] for m in d['metro']],'bus routes',len(d['bus']),'bus stops',len(d['busStops']),'feed',d.get('busFeedDate'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transit-data
+          path: |
+            www/data/transit.json
+            server/data/bus_departures.sql
+            gtfs/feed_info.txt
+            gtfs/calendar.txt
+            gtfs/stops.txt
+            gtfs/routes.txt
