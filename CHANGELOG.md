@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.4.0 (2026-12-04) · in-app update; new iPhone install recommended
+- **Much more accurate position on fast trains.** The position filter now tracks speed as well as position (a constant-velocity Kalman filter, the kind navigation apps use) and uses the GPS chip's own speed and direction. Before, when the phone gave no speed reading (common on iPhone and in browsers), the dot trailed a 72 km/h train by about 77 m; in the same test it is now about 3 m off.
+- **Tunnel estimate waits at stations:** when GPS drops, the dot moves along the line and pauses about 25 s at each station it passes, instead of gliding straight through.
+- **iPhone:** GPS now always runs in "best for navigation" mode and tells iOS this is train/bus navigation (needs the new IPA).
+- **"Approximate location" warning:** if the phone only gives approximate location (about 1–3 km), the app says how to turn on Precise location.
+- **Newer RTA data (August 2025 feed, was September 2021):** 182 bus routes (was 156), 2,658 bus stops (was 2,432), current station names, new Metro run times and bus timetables. Saved and recent stops are matched to the new data automatically.
+- **Settings → Map, GPS & data:** shows which map, location source and data the app uses, the last GPS reading, and tips for a better signal on the train.
+- **Metro closed warning** at Start when there are no trains in the timetable for the current hour, with the time of the first train.
+- A monthly GitHub workflow fetches the newest RTA feed and rebuilds the data for review.
+
 ## v2.3.0 (2026-12-03) · in-app update (no reinstall)
 - **Tracking now continues until you are really at your stop.** An early alarm ("1–2 stops early", minutes before, or alarm distance) no longer ends the trip. The alarm button is now "I'm awake ✓ keep tracking": the next station, upcoming arrival times and ETA keep updating to your stop. "I'm off the train · end trip" ends it on purpose.
 - **Arrival at your stop:** detected when the train stops at your platform (or you are stopped right at the bus stop or pin). A green "🎉 Arrived at … · time · trip minutes and km" card appears, with a short second alert if you already woke up earlier (Settings: "Short alert again when I arrive"). The trip then ends by itself when you walk away (about 350 m) or after 5 minutes, or tap Done. Starting a trip at the stop itself never counts as arriving.

@@ -89,6 +89,18 @@ public class MainActivity extends BridgeActivity {
   fs.writeFileSync(f, x);
   console.log('Patched Info.plist');
 
+  // GPS: always the most precise mode (the plugin uses it only while charging) and tell iOS this is
+  // navigation on a train/bus, so it does not smooth or pause updates like it does for walking/driving
+  const bg = path.join(root, 'node_modules/@capacitor-community/background-geolocation/ios/Plugin/Swift/Plugin.swift');
+  if (fs.existsSync(bg)) {
+    let sw = fs.readFileSync(bg, 'utf8');
+    if (!sw.includes('.otherNavigation')) {
+      sw = sw.replace(/manager\.desiredAccuracy = \([\s\S]*?kCLLocationAccuracyBest\n\s*\)/,
+        'manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation\n            manager.activityType = .otherNavigation');
+      fs.writeFileSync(bg, sw);
+      console.log('background-geolocation (iOS): best-for-navigation accuracy', sw.includes('.otherNavigation') ? 'patched' : 'NOT patched');
+    }
+  }
   // Native wake-up alarm (AlarmVibe) + view controller that registers it, see native/ios/
   const appDir = path.join(root, 'ios/App/App');
   const pbxF = path.join(root, 'ios/App/App.xcodeproj/project.pbxproj');

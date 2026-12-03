@@ -347,6 +347,24 @@
       <button class="pbtn" id="setCheckUpd">Check for updates</button>
       <div class="fine" id="updStatus"></div>
     </div>
+
+    <div class="sec">
+      <h3>Map, GPS &amp; data</h3>
+      <div class="row2"><span>Map</span><span>OpenStreetMap</span></div>
+      <div class="row2"><span>Location</span><span id="locSrc"></span></div>
+      <div class="row2"><span>Last GPS reading</span><span id="locLast">–</span></div>
+      <div class="row2"><span>Metro &amp; bus data</span><span id="dataSrc"></span></div>
+      <div class="row2"><span>Etihad Rail</span><span>published timetable</span></div>
+      <details class="tips"><summary>Why GPS is weaker on the train, and what helps</summary>
+        <p class="fine">Inside a Metro car the metal roof and coated windows block most satellite signals, so a phone gets fewer satellites than on the street, even on the elevated parts. Metro Alert keeps your position on the line and fills gaps from the timetable, but these help the phone itself:</p>
+        <ul class="fine">
+          <li>Allow <b>Precise location</b> for Metro Alert (Android: App info → Permissions → Location; iPhone: Settings → Metro Alert → Location).</li>
+          <li>Android: turn on <b>Google Location Accuracy</b> and Wi-Fi scanning (Settings → Location → Location services). Wi-Fi at stations helps a lot.</li>
+          <li>Turn off battery saver during the trip: it slows GPS down.</li>
+          <li>A window seat, phone not deep in a bag, gives a clearly better signal.</li>
+        </ul>
+      </details>
+    </div>
   </div>
 </div>
 
@@ -812,6 +830,7 @@
     for (let i = 1; i < xy.length; i++) cum.push(cum[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
     S._poly = { pts, xy, cum, lat0, lng0, kx, bus: R.mode[0] === 'B' };
     S._poly.destAlong = snapToPoly(d.lat, d.lng).along;
+    S._poly.stAlong = R.list.map(p => snapToPoly(p.lat, p.lng).along);
   }
   function snapToPoly(lat, lng) {
     const P = S._poly; if (!P) return null;
@@ -841,7 +860,17 @@
     if (age < 6 || age > 180 || !S._stn || S._stn.state !== 'run') { if (S._drOn && age < 6) S._drOn = false; return; }
     const v = Math.min(25, Math.max(8, S._vShow || S._snap.v || 15));
     const sign = Math.sign(S._poly.destAlong - S._snap.along) || 1;
-    let along = S._snap.along + sign * v * (age - 1);
+    // move along the line at the train's speed, waiting ~25 s at each station it reaches
+    let along = S._snap.along, t = Math.max(0, age - 1);
+    const ahead = (S._poly.stAlong || []).filter(a => sign > 0 ? a > along + 30 && a <= S._poly.destAlong : a < along - 30 && a >= S._poly.destAlong)
+      .sort((a, b) => sign * (a - b));
+    for (const st of ahead) {
+      const need = Math.abs(st - along) / v;
+      if (t <= need) break;
+      along = st; t -= need + 25;
+      if (t <= 0) { t = 0; break; }
+    }
+    along += sign * v * Math.max(0, t);
     along = sign > 0 ? Math.min(along, S._poly.destAlong) : Math.max(along, S._poly.destAlong);   // never past your stop
     const p = pointAlong(along);
     if (!S._drOn) { S._drOn = true; status('GPS lost (tunnel?). Estimating your position along the line…'); }
@@ -1530,7 +1559,32 @@
   }
 
   // ================= Destination =================
+  // Saved / recent stops from older transit data: find the same stop again by name and position
+  // (station and stop numbers change when the RTA data is updated)
+  function repairDest(d) {
+    if (!d || !S.T) return d;
+    const near = (a, b, m) => haversine(a, b) <= m;
+    if (d.kind === 'metro') {
+      const line = lineById(d.line), st = line && S.T.stations[line.stops[d.idx]];
+      if (st && (st.name === d.name || near(st, d, 300))) return d.name === st.name ? d : { ...d, name: st.name };
+      const si = S.T.stations.findIndex(x => x.name === d.name || (x.aka || []).includes(d.name) || near(x, d, 250));
+      if (si < 0) return { ...d, kind: 'pin', sub: 'Saved place' };
+      const m = (line && line.stops.includes(si)) ? line : S.T.metro.find(mm => mm.stops.includes(si));
+      return { ...d, name: S.T.stations[si].name, lat: S.T.stations[si].lat, lng: S.T.stations[si].lng, line: m.id, idx: m.stops.indexOf(si) };
+    }
+    if (d.kind === 'bus') {
+      const r = S.T.bus.find(x => x.n === d.route), dir = r && r.dirs[d.dir], stI = dir && dir.stops[d.idx];
+      if (stI != null && near({ lat: S.T.busStops[stI][1], lng: S.T.busStops[stI][2] }, d, 80)) return d;
+      if (r) for (let k = 0; k < r.dirs.length; k++) {
+        const j = r.dirs[k].stops.findIndex(x => near({ lat: S.T.busStops[x][1], lng: S.T.busStops[x][2] }, d, 150));
+        if (j >= 0) { const b = S.T.busStops[r.dirs[k].stops[j]]; return { ...d, name: b[0], lat: b[1], lng: b[2], dir: k, idx: j, sub: `Bus ${r.n} → ${r.dirs[k].to}` }; }
+      }
+      return { ...d, kind: 'stop', sub: 'Bus stop (route changed)' };
+    }
+    return d;
+  }
   function setDest(d) {
+    d = repairDest(d);
     S.dest = d; store.set('dest', d);
     $('destName').textContent = d.name;
     $('destSub').textContent = d.sub || '';
@@ -2287,30 +2341,69 @@
   // 2. very poor fixes (cell towers / Wi-Fi, ±200 m+) are dropped while good ones are coming in
   // 3. impossible jumps (faster than the vehicle can go) are dropped
   // 4. the rest is smoothed with a small Kalman filter weighted by each fix's accuracy
-  const KF = { lat: 0, lng: 0, var: -1, t: 0, lastGood: 0, rejects: 0 };
-  function resetGpsFilter() { KF.var = -1; KF.t = 0; KF.lastGood = 0; KF.rejects = 0; S._gpsQ = null; }
+  // Position filter: a constant-velocity Kalman filter (position AND speed, east and north), like the
+  // ones navigation apps use. The earlier filter had no speed in it, so on a fast train it trailed the
+  // real position by tens of metres. The GPS's own speed and direction (Doppler, accurate even when the
+  // position is not) are used as a second measurement.
+  const KF = { on: false, t: 0, lastGood: 0, rejects: 0, lat0: 0, lng0: 0, kx: 1, x: null, y: null, poorRun: 0 };
+  const kfAxis = () => ({ p: 0, v: 0, P00: 0, P01: 0, P11: 0 });
+  function resetGpsFilter() { KF.on = false; KF.t = 0; KF.lastGood = 0; KF.rejects = 0; KF.poorRun = 0; S._gpsQ = null; }
   function gpsMaxSpeed() { const R = S._route; return R && R.rail ? 70 : R && R.mode === 'M' ? 40 : 35; }
+  function kfPredict(a, dt, q) {
+    a.p += a.v * dt;
+    a.P00 += dt * (2 * a.P01 + dt * a.P11) + q * dt * dt * dt * dt / 4;
+    a.P01 += dt * a.P11 + q * dt * dt * dt / 2;
+    a.P11 += q * dt * dt;
+  }
+  function kfUpdatePos(a, z, R) {
+    const S_ = a.P00 + R, k0 = a.P00 / S_, k1 = a.P01 / S_, y = z - a.p;
+    a.p += k0 * y; a.v += k1 * y;
+    const P00 = a.P00, P01 = a.P01;
+    a.P00 -= k0 * P00; a.P01 -= k0 * P01; a.P11 -= k1 * P01;
+  }
+  function kfUpdateVel(a, z, R) {
+    const S_ = a.P11 + R, k0 = a.P01 / S_, k1 = a.P11 / S_, y = z - a.v;
+    a.p += k0 * y; a.v += k1 * y;
+    const P01 = a.P01, P11 = a.P11;
+    a.P00 -= k0 * P01; a.P01 -= k1 * P01; a.P11 -= k1 * P11;
+  }
   function onFix(lat, lng, acc, speed, heading, ts) {
     const now = Date.now();
     acc = acc > 0 ? acc : 50;
     if (ts && S.tracking && ts < (S._startedAt || 0) - 3000) return;              // cached from before Start
     if (ts && now - ts > 30000) return;                                            // stale
+    // the phone gives only "approximate location" (about 1–3 km): tell the rider how to fix it
+    KF.poorRun = acc >= 500 ? KF.poorRun + 1 : 0;
+    if (KF.poorRun === 5) status('Location is approximate only. Turn on "Precise location" for Metro Alert in your phone settings.', true);
     if (acc > 200 && now - KF.lastGood < 60000) { KF.rejects++; return gpsQuality(acc, true); }
-    if (KF.var >= 0) {
-      const dt = Math.max(0.5, (now - KF.t) / 1000);
-      const jump = haversine({ lat: KF.lat, lng: KF.lng }, { lat, lng });
-      const allowed = gpsMaxSpeed() * dt + acc + Math.sqrt(KF.var) + 30;
+    const R = acc * acc;
+    if (!KF.on) {
+      KF.on = true; KF.lat0 = lat; KF.lng0 = lng; KF.kx = mLng(lat);
+      KF.x = kfAxis(); KF.y = kfAxis();
+      KF.x.P00 = KF.y.P00 = R; KF.x.P11 = KF.y.P11 = 100;
+    } else {
+      const dt = Math.min(30, Math.max(0.2, (now - KF.t) / 1000));
+      const zx = (lng - KF.lng0) * KF.kx, zy = (lat - KF.lat0) * M_LAT;
+      const q = S._route && (S._route.rail || S._route.mode === 'M') ? 2.25 : 4;   // (m/s²)²: trains change speed gently
+      kfPredict(KF.x, dt, q); kfPredict(KF.y, dt, q);
+      const jump = Math.hypot(zx - KF.x.p, zy - KF.y.p);
+      const allowed = gpsMaxSpeed() * 0.5 * dt + 3 * acc + 3 * Math.sqrt(KF.x.P00 + KF.y.P00) + 30;
       if (jump > allowed && KF.rejects < 3) { KF.rejects++; return gpsQuality(acc, true); }   // after 3 in a row, trust the GPS again
-      const q = Math.max(1, speed > 0 ? speed : 3);                                // how far the true position can drift per second
-      KF.var += dt * q * q;
-      if (jump > allowed) KF.var = acc * acc;                                      // re-anchor after a real jump
-      const k = KF.var / (KF.var + acc * acc);
-      KF.lat += k * (lat - KF.lat); KF.lng += k * (lng - KF.lng); KF.var = (1 - k) * KF.var;
-    } else { KF.lat = lat; KF.lng = lng; KF.var = acc * acc; }
+      if (jump > allowed) { KF.x = kfAxis(); KF.y = kfAxis(); KF.x.p = zx; KF.y.p = zy; KF.x.P00 = KF.y.P00 = R; KF.x.P11 = KF.y.P11 = 100; }
+      else { kfUpdatePos(KF.x, zx, R); kfUpdatePos(KF.y, zy, R); }
+    }
+    // Doppler speed + direction from the GPS chip
+    if (speed != null && speed >= 0 && heading != null && heading >= 0 && !isNaN(heading) && speed > 0.8) {
+      const h = heading * Math.PI / 180, Rv = Math.max(0.5, acc / 10) ** 2;
+      kfUpdateVel(KF.x, speed * Math.sin(h), Rv); kfUpdateVel(KF.y, speed * Math.cos(h), Rv);
+    } else if (speed != null && speed >= 0 && speed < 0.3) { kfUpdateVel(KF.x, 0, 0.25); kfUpdateVel(KF.y, 0, 0.25); }
     KF.t = now; KF.rejects = 0;
     if (acc <= 50) KF.lastGood = now;
     gpsQuality(acc, false);
-    onPosition(KF.lat, KF.lng, Math.min(acc, Math.sqrt(KF.var) * 1.5 || acc), speed, heading, acc);
+    const fLat = KF.lat0 + KF.y.p / M_LAT, fLng = KF.lng0 + KF.x.p / KF.kx;
+    const fAcc = Math.sqrt((KF.x.P00 + KF.y.P00) / 2);
+    const fSpeed = speed != null && speed >= 0 ? speed : Math.hypot(KF.x.v, KF.y.v);
+    onPosition(fLat, fLng, Math.min(acc, Math.max(3, fAcc)), fSpeed, heading, acc);
   }
   function gpsQuality(acc, rejected) {
     const q = acc <= 15 ? 'good' : acc <= 50 ? 'fair' : 'poor';
@@ -2452,6 +2545,11 @@
     track('trip-' + (S.dest.kind || 'pin'));
     S._route = routeStops();
     buildRoutePoly();
+    // Metro closed now? (no trains in the timetable this hour) → say when the first train runs
+    if (S.dest.kind === 'metro' && S.dest.line !== RAIL_ID && S._route) {
+      const w = metroWaitSecs(Date.now(), S._route.line);
+      if (w > 30 * 60) setTimeout(() => status(`The Metro looks closed now. First train in about ${fmtDur(w)} (around ${fmtClock(Date.now() + w * 1000)}).`, true), 1500);
+    }
     if (isIOS && AlarmVibe && AlarmVibe.alarmAuth) AlarmVibe.alarmAuth().then(r => { S._alarmKit = !!(r && r.authorized); }).catch(() => {});
     document.body.classList.add('tracking');
     $('start').style.display = 'none'; $('stop').style.display = ''; $('share').style.display = '';
@@ -2748,6 +2846,9 @@
   };
   function renderSettings() {
     renderReliability();
+    $('locSrc').textContent = isAndroid ? 'Google Fused Location (GPS + Wi-Fi + cell)' : isIOS ? 'Apple Core Location (GPS + Wi-Fi)' : 'Browser location';
+    $('dataSrc').textContent = 'RTA GTFS, from ' + String(S.T && S.T.busFeedDate || '').replace(/(\d{4})(\d\d)(\d\d)/, '$3/$2/$1');
+    const g = S._gpsQ; $('locLast').textContent = g ? `±${g.acc} m (${g.q}) · ${Math.round((Date.now() - g.at) / 1000)} s ago` : 'no reading yet';
     document.querySelectorAll('#setAlert button').forEach(b => b.classList.toggle('on', b.dataset.m === S.alertMode));
     document.querySelectorAll('#setEarly button').forEach(b => b.classList.toggle('on', +b.dataset.k === S.earlyK));
     document.querySelectorAll('#setOrient button').forEach(b => b.classList.toggle('on', b.dataset.o === S.orient));

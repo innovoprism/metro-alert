@@ -36,6 +36,10 @@ STATION_RENAMES = {
     "Dubai Investment Park": ("Dubai Investment Park", ["DIP"]),
     "Jumeirah Golf Estates": ("Jumeirah Golf Estates", ["JGE"]),
 }
+# newer feeds already use the new names: keep the old names searchable there too
+STATION_RENAMES.setdefault("ONPASSIVE", ("Garmin", ["ONPASSIVE", "Al Safa", "Noor Bank"]))
+for _k, (_n, _a) in list(STATION_RENAMES.items()):
+    STATION_RENAMES.setdefault(_n, (_n, _a))
 
 def open_feed(path):
     if os.path.isdir(path):
@@ -155,27 +159,34 @@ def main(src, dst):
         return station_ids[name]
 
     by_short = {r["route_short_name"]: rid for rid, r in routes.items() if r["route_type"] == "1"}
-    red_key = top(by_short["MRed"], "0"); red_seq, _, red_shape = red_key       # Centrepoint -> Expo 2020
-    br_key = top(by_short["MBrch"], "0"); br_seq, _, br_shape = br_key         # Jebel Ali -> Life Pharmacy
-    grn_key = top(by_short["MGrn"], "1"); grn_seq, _, grn_shape = grn_key      # Creek -> e&
-    red_t = seg_times(red_key, len(red_seq)); br_t = seg_times(br_key, len(br_seq)); grn_t = seg_times(grn_key, len(grn_seq))
-
-    red = [station(s) for s in red_seq]
-    branch = [station(s) for s in br_seq]
-    green = [station(s) for s in grn_seq][::-1]            # e& -> Creek (RTA's G11 -> G30 order)
-    split = red.index(branch[0])
-    red_lp = red[: split + 1] + branch[1:]
-
-    red_pts = shapes[red_shape]
-    br_pts = shapes[br_shape]
-    # cut the red shape at the split station for the Life Pharmacy route
-    sp = stations[branch[0]]["pts"][0]
-    cut = min(range(len(red_pts)), key=lambda i: (red_pts[i][0] - sp[0]) ** 2 + (red_pts[i][1] - sp[1]) ** 2)
-
     TOL = 1.2e-4  # ~13 m
+    if "MRed" in by_short:                                   # feeds up to 2021: trunk + branch
+        red_key = top(by_short["MRed"], "0"); red_seq, _, red_shape = red_key       # Centrepoint -> Expo 2020
+        br_key = top(by_short["MBrch"], "0"); br_seq, _, br_shape = br_key         # Jebel Ali -> Life Pharmacy
+        grn_key = top(by_short["MGrn"], "1"); grn_seq, _, grn_shape = grn_key      # Creek -> e&
+        red_t = seg_times(red_key, len(red_seq)); br_t = seg_times(br_key, len(br_seq)); grn_t = seg_times(grn_key, len(grn_seq))
+        red = [station(s) for s in red_seq]
+        branch = [station(s) for s in br_seq]
+        green = [station(s) for s in grn_seq][::-1]            # e& -> Creek (RTA's G11 -> G30 order)
+        split = red.index(branch[0])
+        red_lp = red[: split + 1] + branch[1:]
+        red_pts = shapes[red_shape]
+        br_pts = shapes[br_shape]
+        sp = stations[branch[0]]["pts"][0]
+        cut = min(range(len(red_pts)), key=lambda i: (red_pts[i][0] - sp[0]) ** 2 + (red_pts[i][1] - sp[1]) ** 2)
+        lp_secs, lp_pts = red_t[:split] + br_t, red_pts[: cut + 1] + br_pts
+    else:                                                    # 2025+ feeds: MRed1 (to Expo), MRed2 (to Life Pharmacy)
+        red_key = top(by_short["MRed1"], "0"); red_seq, _, red_shape = red_key
+        lp_key = top(by_short["MRed2"], "0"); lp_seq, _, lp_shape = lp_key
+        grn_key = top(by_short["MGrn"], "1"); grn_seq, _, grn_shape = grn_key
+        red_t = seg_times(red_key, len(red_seq)); lp_secs = seg_times(lp_key, len(lp_seq)); grn_t = seg_times(grn_key, len(grn_seq))
+        red = [station(s) for s in red_seq]
+        red_lp = [station(s) for s in lp_seq]
+        green = [station(s) for s in grn_seq][::-1]
+        red_pts, lp_pts = shapes[red_shape], shapes[lp_shape]
     metro = [
         {"id": "red-lp", "name": "Red Line", "to": "Life Pharmacy", "color": "#E4002B",
-         "stops": red_lp, "secs": red_t[:split] + br_t, "shape": encode(simplify(red_pts[: cut + 1] + br_pts, TOL))},
+         "stops": red_lp, "secs": lp_secs, "shape": encode(simplify(lp_pts, TOL))},
         {"id": "red-expo", "name": "Red Line", "to": "Expo 2020", "color": "#E4002B",
          "stops": red, "secs": red_t, "shape": encode(simplify(red_pts, TOL))},
         {"id": "green", "name": "Green Line", "to": "Creek / e&", "color": "#00A651",
@@ -250,10 +261,11 @@ def main(src, dst):
     first_dep = collections.defaultdict(list)
     for tid, lst in seq.items():
         t = trips.get(tid)
-        if not t or t["route_id"] not in (by_short["MRed"], by_short["MGrn"]) or lst[0][2] is None:
+        red_ids = {by_short[k] for k in ("MRed", "MRed1", "MRed2") if k in by_short}
+        if not t or (t["route_id"] not in red_ids and t["route_id"] != by_short["MGrn"]) or lst[0][2] is None:
             continue
         c = cal.get(t["service_id"]) or {}
-        line = "Red" if t["route_id"] == by_short["MRed"] else "Green"
+        line = "Red" if t["route_id"] in red_ids else "Green"
         if c.get("monday") == "1":
             first_dep[(line, "wd", t["direction_id"])].append(lst[0][2] // 60)
         if c.get("saturday") == "1":
