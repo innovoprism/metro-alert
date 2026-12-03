@@ -24,6 +24,8 @@ jobs:
           for f in feed_info.txt calendar.txt; do [ -f $f ] && { echo "== $f"; head -5 $f; }; done
           echo "== routes by type"; python3 -c "import csv,collections;print(collections.Counter(r['route_type'] for r in csv.DictReader(open('routes.txt',encoding='utf-8-sig'))))"
           echo "== metro stations (route_type 1 stops)"; grep -i "metro\|station" stops.txt | head -5
+      - uses: actions/upload-artifact@v4
+        with: { name: gtfs-feed, path: gtfs.zip }
       - name: Build app data
         run: |
           python3 scripts/build-transit.py gtfs www/data/transit.json
