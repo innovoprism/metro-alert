@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0 (2026-12-03) · in-app update (no reinstall)
+- **Tracking now continues until you are really at your stop.** An early alarm ("1–2 stops early", minutes before, or alarm distance) no longer ends the trip. The alarm button is now "I'm awake ✓ keep tracking": the next station, upcoming arrival times and ETA keep updating to your stop. "I'm off the train · end trip" ends it on purpose.
+- **Arrival at your stop:** detected when the train stops at your platform (or you are stopped right at the bus stop or pin). A green "🎉 Arrived at … · time · trip minutes and km" card appears, with a short second alert if you already woke up earlier (Settings: "Short alert again when I arrive"). The trip then ends by itself when you walk away (about 350 m) or after 5 minutes, or tap Done. Starting a trip at the stop itself never counts as arriving.
+- **Lock-screen ETA (Android):** a quiet notification shows your stop, ETA, next station and stops to go while you ride, and "Arrived" at the end (Settings toggle).
+- Journeys with changes move to the next ride automatically a few seconds after you arrive at each change point.
+
 ## v2.2.0 (2026-11-25) · new app install needed (native changes)
 - **The alarm rings like a real alarm clock.** Android: a native alarm service loops your tune on the alarm volume (also on silent), vibrates continuously, turns the screen on and opens the alarm screen over the lock screen until you tap "I'm getting off" (5 min max). The timetable backup uses Android's alarm-clock alarm, so it rings on time in deep sleep. iPhone with iOS 26: rings as a system alarm (AlarmKit), like the Clock app, also when the app is closed. Older iPhones keep the repeating notifications.
 - **Settings → "Alarm when the phone is locked"** shows what the phone allows (notifications, full-screen alarm, alarms & reminders, battery) with one-tap Allow buttons, and has a **"ring in 10 s" lock-screen test**.

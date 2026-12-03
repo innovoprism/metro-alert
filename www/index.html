@@ -136,6 +136,11 @@
   #alarm h1 { font-size: 32px; margin: 18px 0 8px; }
   #alarm p { font-size: 18px; opacity: .92; margin: 0 0 30px; }
   #alarm .big { font-size: 84px; animation: shake .5s infinite; }
+  #alarm button.alt { background: transparent; color: #fff; border: 2px solid rgba(255,255,255,.7); height: 48px; font-size: 16px; margin-top: 12px; }
+  .arrived { display: none; margin: 8px 0; padding: 12px 14px; border-radius: 14px; background: #e8f7ef; color: #0a6b3d; font-weight: 700; }
+  .arrived.on { display: flex; align-items: center; gap: 10px; }
+  .arrived span { flex: 1; } .arrived small { display: block; font-weight: 600; opacity: .8; }
+  .arrived button { border: 0; border-radius: 10px; padding: 8px 14px; background: #0a8a4a; color: #fff; font-weight: 800; }
   #alarm button { background: #fff; color: var(--red); border: 0; border-radius: 20px; height: 64px; width: min(320px, 90%); font-size: 20px; font-weight: 800; cursor: pointer; }
   @keyframes flash { 50% { background: #9d001d; } }
   @keyframes shake { 25% { transform: rotate(-12deg); } 75% { transform: rotate(12deg); } }
@@ -312,6 +317,8 @@
       <div class="lbl"><span>Default alarm distance</span><output id="setRadiusOut"></output></div>
       <input type="range" id="setRadius" min="150" max="3000" step="50">
       <label class="toggle"><input type="checkbox" id="setHeadsup"> Heads-up buzz at 2× distance</label>
+      <label class="toggle"><input type="checkbox" id="setFinal"> Short alert again when I arrive at my stop</label>
+      <label class="toggle" id="lockEtaRow"><input type="checkbox" id="setLockEta"> Show ETA and next stop on the lock screen</label>
       <div class="lbl">Alarm when the phone is locked</div>
       <div id="relList" class="rel"></div>
       <button class="nearbtn" id="lockTest" style="margin-top:8px">⏰ Test: ring in 10 s (lock your phone now)</button>
@@ -472,6 +479,7 @@
 
     <div id="live">
       <div class="gpsq" id="gpsQ">GPS …</div>
+      <div class="arrived" id="arrived"><b style="font-size:24px">🎉</b><span id="arrivedTxt"></span><button id="arrivedDone">Done</button></div>
       <div class="nextbox" id="nextbox">
         <div class="big" id="togo">–</div>
         <div class="t"><small id="nextLbl">Next stop</small><b id="nextName">Locating…</b></div>
@@ -504,7 +512,8 @@
   <div class="big" id="alarmIcon">🚇</div>
   <h1 id="alarmTitle">Your stop is next!</h1>
   <p id="alarmMsg">Get ready to exit.</p>
-  <button id="dismiss">I'm getting off ✓</button>
+  <button id="dismiss">I'm awake ✓ keep tracking</button>
+  <button id="endTrip" class="alt">I'm off the train · end trip</button>
 </div>
 <div class="toast" id="toast"></div>
 <div class="upd" id="upd" role="status"><span id="updText"></span><button id="updGo"></button><button id="updX" aria-label="Later">✕</button></div>
@@ -572,6 +581,54 @@
   function track(name) {
     apiCall('/api/event', { id: installId(), platform, name });
   }
+  // ---- really at the stop: stopped at the destination platform, or very close to it ----
+  function checkArrival(d, acc, now) {
+    const R = S._route, k = S.dest.kind;
+    const near = k === 'metro' ? (S.dest.line === RAIL_ID ? 500 : 160) : (k === 'bus' || k === 'stop') ? 70 : 60;
+    const slow = (S._vShow != null ? S._vShow : 0) < (k === 'pin' ? 4 : 2.5);   // not just passing through at speed
+    const atStop = (R && S._stn && S._stn.state === 'dwell' && S._stn.i === S.dest.idx) || (d <= near + Math.min(acc || 0, 40) && slow);
+    if (!S._arrivedAt) {
+      if (!atStop) return;
+      // a trip started at (or next to) the stop is not an arrival: you must have travelled first
+      if (!S._distArmed && (S._travelled || 0) < 400) return;
+      S._arrivedAt = now;
+      const mins = Math.max(1, Math.round((now - S._startedAt) / 60000));
+      S._tripSummary = `${mins} min · ${((S._travelled || 0) / 1000).toFixed(1)} km`;
+      $('arrivedTxt').innerHTML = `Arrived at ${esc(S.dest.name)} · ${fmtClock(now)}<small>${S._tripSummary}</small>`;
+      $('arrived').classList.add('on');
+      status(`You have arrived at ${S.dest.name}.`);
+      if (!S.alarmed) { S.alarmed = true; fireAlarm('You have arrived!', `${S.dest.name}. Time to get off.`); }
+      else if (S.finalAlert !== false && !$('alarm').classList.contains('on')) arrivalChime();
+      // multi-part journey: go straight on to the next ride
+      if (S.plan && S.plan.legs.slice(S.plan.cur + 1).some(x => x.k === 'ride') && !$('alarm').classList.contains('on')) setTimeout(finishTrip, 4000);
+      return;
+    }
+    // you have walked away from the stop, or it's been 5 minutes: the trip is over
+    if ((d > near + 200 && (acc || 0) < 60) || now - S._arrivedAt > 5 * 60000) { if (!$('alarm').classList.contains('on')) finishTrip(); }
+  }
+  // short "you're here" alert after you already woke up (not the looping alarm)
+  function arrivalChime() {
+    try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 800]); } catch {}
+    if (isNative && Haptics) Haptics.vibrate({ duration: 800 }).catch(() => {});
+    if (S.alertMode === 'sound' && document.visibilityState === 'visible') { try { chime(); } catch {} }
+    if (document.visibilityState !== 'visible' || isNative) notify('🎉 You have arrived', `${S.dest.name}. Time to get off.`, false);
+  }
+  // ---- Android: ETA on the lock screen, updated quietly while you ride ----
+  let lockAt = 0, lockTxt = '';
+  async function lockScreenEta(force) {
+    if (!isAndroid || !LocalNotif || S.lockEta === false) return;
+    if (!S.tracking) { if (lockTxt) { lockTxt = ''; LocalNotif.cancel({ notifications: [{ id: 7001 }] }).catch(() => {}); } return; }
+    const E = S._eta, now = Date.now();
+    if (!force && now - lockAt < 15000) return;
+    const title = S._arrivedAt ? `🎉 Arrived at ${S.dest.name}` : `${S.dest.name} · ETA ${E ? fmtClock(E.at) : '…'}`;
+    const body = S._arrivedAt ? (S._tripSummary || '') : [E && E.nextName ? 'Next: ' + E.nextName : '', $('togo').textContent ? $('togo').textContent + ' to go' : ''].filter(Boolean).join(' · ');
+    if (title + body === lockTxt) return;
+    lockAt = now; lockTxt = title + body;
+    try {
+      await LocalNotif.createChannel({ id: 'trip-status', name: 'Trip progress', importance: 2, vibration: false, sound: null, visibility: 1 }).catch(() => {});
+      await LocalNotif.schedule({ notifications: [{ id: 7001, title, body, channelId: 'trip-status', ongoing: true, autoCancel: false }] });
+    } catch {}
+  }
   // ---- verified trips: coins are given by the server only for a trip that really reached its stop ----
   async function tripStart() {
     const d = S.dest; if (!d) return;
@@ -610,6 +667,7 @@
     radius: store.get('radius', 500),
     earlyK: store.get('earlyK', 1),
     headsup: store.get('headsup', true),
+    finalAlert: store.get('finalAlert', true), lockEta: store.get('lockEta', true),
     alertMode: store.get('alertMode', 'sound'),
     tune: store.get('tune', 'classic'),
     followOnStart: store.get('followOnStart', true),   // 'sound' = vibrate + sound, 'vibrate' = vibrate only
@@ -1784,10 +1842,20 @@
     cancelBackupAlarm();
     // silence alarm notifications already on screen (their sound would otherwise keep playing)
     if (isNative && LocalNotif) LocalNotif.removeAllDeliveredNotifications().catch(() => {});
+    lockTxt = ''; lockAt = 0;   // the lock-screen ETA was cleared too: post it again
   }
-  $('dismiss').onclick = async () => {
+  // "I'm awake": silence the alarm but keep tracking (next stop, ETA) until you are really at your stop
+  $('dismiss').onclick = () => {
     stopAlarm();
-    if (!(S.tracking && S.alarmed)) return;
+    if (!S.tracking) return;
+    if (S._arrivedAt) return finishTrip();          // already at the stop: done
+    S._awake = true;
+    status(`Still tracking to ${S.dest.name}. You'll get a short alert when you arrive.`);
+  };
+  $('endTrip').onclick = () => { stopAlarm(); if (S.tracking) finishTrip(); };
+  $('arrivedDone').onclick = () => finishTrip();
+  async function finishTrip() {
+    if (!S.tracking) return;
     if (S.plan && S.plan.legs.slice(S.plan.cur + 1).some(x => x.k === 'ride')) {
       const next = S.plan.legs.slice(S.plan.cur + 1).find(x => x.k === 'ride');
       await stopTracking('');
@@ -1796,8 +1864,9 @@
       return;
     }
     S.plan = null;
-    stopTracking('Arrived. Have a good day! 👋');
-  };
+    const sum = S._tripSummary;
+    stopTracking(S._arrivedAt ? `Arrived at ${S.dest.name}${sum ? ' · ' + sum : ''}. Have a good day! 👋` : 'Trip ended.');
+  }
 
   // ================= Notifications =================
   let notifListener = null;
@@ -1808,7 +1877,8 @@
         await LocalNotif.createChannel({ id: 'headsup', name: 'Heads-up (almost there)', importance: 4, vibration: true, visibility: 1, sound: 'tune_headsup.wav' }).catch(() => {});
         for (const t of TUNES.filter(x => x.id !== 'system')) await LocalNotif.createChannel({ id: 'tune-' + t.id, name: `Arrival alarm – ${t.name}`, importance: 5, vibration: true, visibility: 1, sound: `tune_${t.id}.wav` }).catch(() => {});
         await LocalNotif.registerActionTypes({ types: [{ id: 'ALARM', actions: [{ id: 'stop', title: "I'm getting off", foreground: true }] }] }).catch(() => {});
-        if (!notifListener) notifListener = LocalNotif.addListener('localNotificationActionPerformed', () => {
+        if (!notifListener) notifListener = LocalNotif.addListener('localNotificationActionPerformed', a => {
+          if (a && a.notification && a.notification.id === 7001) return;   // the lock-screen ETA: just opens the app
           // either the button or a tap on the notification: open the app and stop the alarm
           if ($('alarm').classList.contains('on')) $('dismiss').click(); else stopAlarm();
         });
@@ -2252,7 +2322,7 @@
   function onPosition(lat, lng, acc, speed, heading, rawAcc = acc) {
     const now = Date.now();
     // on a tracked line: snap the position onto the track when the fix is close enough to it
-    if (S.tracking && S._poly) {
+    if (S.tracking && S._poly && !S._arrivedAt) {           // (after arriving you are off the train: no snapping)
       const sn = snapToPoly(lat, lng);
       if (sn && sn.d <= (S._poly.bus ? 25 : Math.max(35, Math.min(rawAcc || 0, 80) * 1.2))) {
         S._snap = { along: sn.along,
@@ -2293,6 +2363,7 @@
     // distance actually travelled (for verified trips / coins): only from good fixes
     if (rawAcc <= 60) { if (S._lastGoodPt) { const dd = haversine(S._lastGoodPt, S.me); if (dd > 8) { S._travelled += dd; S._lastGoodPt = S.me; } } else { S._lastGoodPt = S.me; if (!S._firstPt) S._firstPt = S.me; } }
     if (!S._tripDone && d <= Math.max(S.radius, 300)) tripEnd('arrived');
+    checkArrival(d, rawAcc, now);
 
     // ---- stops to go ----
     const P = routeProgress(S.me);
@@ -2368,7 +2439,7 @@
     Object.assign(S, { tracking: true, alarmed: false, warned: false, startDist: null, speeds: [], prev: null, armed: {}, _dir: null,
       _delay: 1, _eta: null, _lastNext: null, _stn: { state: 'none' }, _samples: [], _boarded: false, _vh: [], _busWaitFor: null, _busNextAt: 0,
       _fixes: 0, _startedAt: Date.now(), lastFix: 0, _distArmed: false, _warnArmed: false, _railTrip: null, _upAt: 0,
-      _travelled: 0, _lastGoodPt: null, _firstPt: null, _good: 0, _tripId: null, _tripDone: false });
+      _travelled: 0, _lastGoodPt: null, _firstPt: null, _awake: false, _arrivedAt: 0, _tripSummary: '', _good: 0, _tripId: null, _tripDone: false });
     resetGpsFilter();
     S._snap = null; S._drOn = false;
     clearInterval(drTimer); drTimer = setInterval(deadReckon, 1000);
@@ -2376,7 +2447,8 @@
     $('motion').classList.remove('on');
     loadLearned();
     $('eta').textContent = '–'; $('etaLbl').textContent = 'ETA';
-    clearInterval(etaTicker); etaTicker = setInterval(renderEta, 1000);
+    clearInterval(etaTicker); etaTicker = setInterval(() => { renderEta(); lockScreenEta(); }, 1000);
+    $('arrived').classList.remove('on');
     track('trip-' + (S.dest.kind || 'pin'));
     S._route = routeStops();
     buildRoutePoly();
@@ -2418,6 +2490,8 @@
     }, 10000);
   }
   async function stopTracking(msg) {
+    $('arrived').classList.remove('on');
+    setTimeout(() => lockScreenEta(true), 0);
     clearInterval(drTimer); S._poly = null; S._snap = null;
     if (S.tracking && !S._tripDone) tripEnd('stopped');
     S.tracking = false;
@@ -2679,6 +2753,7 @@
     document.querySelectorAll('#setOrient button').forEach(b => b.classList.toggle('on', b.dataset.o === S.orient));
     document.querySelectorAll('#setTheme button').forEach(b => b.classList.toggle('on', b.dataset.t === S.theme));
     $('setRadius').value = S.radius; $('setRadiusOut').textContent = fmtM(S.radius);
+    $('setFinal').checked = S.finalAlert; $('setLockEta').checked = S.lockEta; $('lockEtaRow').style.display = isAndroid ? '' : 'none';
     $('setHeadsup').checked = S.headsup; $('setFollow').checked = S.followOnStart;
     $('tuneList').innerHTML = '';
     TUNES.forEach(t => {
@@ -2700,6 +2775,8 @@
   document.querySelectorAll('#setEarly button').forEach(b => b.onclick = () => { setEarly(+b.dataset.k); renderSettings(); });
   document.querySelectorAll('#setOrient button').forEach(b => b.onclick = () => { S.orient = b.dataset.o; store.set('orient', S.orient); applyOrientation(); renderSettings(); });
   $('setRadius').oninput = () => { $('radius').value = $('setRadius').value; $('radius').dispatchEvent(new Event('input')); $('setRadiusOut').textContent = fmtM(S.radius); };
+  $('setFinal').onchange = () => { S.finalAlert = $('setFinal').checked; store.set('finalAlert', S.finalAlert); };
+  $('setLockEta').onchange = () => { S.lockEta = $('setLockEta').checked; store.set('lockEta', S.lockEta); if (!S.lockEta && lockTxt) { lockTxt = ''; LocalNotif && LocalNotif.cancel({ notifications: [{ id: 7001 }] }).catch(() => {}); } else lockScreenEta(true); };
   $('setHeadsup').onchange = () => { $('headsup').checked = $('setHeadsup').checked; $('headsup').dispatchEvent(new Event('change')); };
   document.querySelectorAll('#setTheme button').forEach(b => b.onclick = () => { S.theme = b.dataset.t; store.set('theme', S.theme); applyTheme(); renderSettings(); });
   $('setFollow').onchange = () => { S.followOnStart = $('setFollow').checked; store.set('followOnStart', S.followOnStart); };
