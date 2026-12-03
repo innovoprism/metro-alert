@@ -9,6 +9,8 @@ on:
         default: https://gitlab.com/Lach-anonym/dubai-gtfs/-/jobs/artifacts/main/raw/gtfs.zip?job=download-republish-gtfs
   schedule:
     - cron: '17 3 1 * *'   # 1st of every month
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,8 +26,11 @@ jobs:
           for f in feed_info.txt calendar.txt; do [ -f $f ] && { echo "== $f"; head -5 $f; }; done
           echo "== routes by type"; python3 -c "import csv,collections;print(collections.Counter(r['route_type'] for r in csv.DictReader(open('routes.txt',encoding='utf-8-sig'))))"
           echo "== metro stations (route_type 1 stops)"; grep -i "metro\|station" stops.txt | head -5
-      - uses: actions/upload-artifact@v4
-        with: { name: gtfs-feed, path: gtfs.zip }
+      - name: Keep the feed on the "transit-data" pre-release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view transit-data >/dev/null 2>&1 || gh release create transit-data --prerelease --title "Transit data source" --notes "Raw RTA GTFS feed used to build the app's transit data."
+          gh release upload transit-data gtfs.zip --clobber
       - name: Build app data
         run: |
           python3 scripts/build-transit.py gtfs www/data/transit.json
